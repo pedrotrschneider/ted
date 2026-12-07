@@ -150,6 +150,62 @@ func TestMediaTraceIdentifiesBlockedSideWithoutChangingDelivery(t *testing.T) {
 	}
 }
 
+func TestMediaTraceOrdinaryClientReportsHeldIOAndBoundsWarnings(t *testing.T) {
+	for _, phase := range []string{"source_body", "downstream_write"} {
+		t.Run(phase, func(t *testing.T) {
+			log := &traceLog{}
+			r := httptest.NewRequest("GET", "/media?token=PRIVATE", nil)
+			w, r, trace := BeginMediaTrace(httptest.NewRecorder(), r, slog.New(slog.NewJSONHandler(log, nil)), traceSession)
+			trace.Authenticated(7, traceClient)
+			t.Cleanup(trace.Finish)
+			entered, release := make(chan struct{}), make(chan struct{})
+			var reader io.Reader = strings.NewReader("payload")
+			if phase == "source_body" {
+				reader = &heldTraceRead{Reader: reader, entered: entered, release: release}
+			} else {
+				w = &heldTraceWrite{ResponseRecorder: httptest.NewRecorder(), entered: entered, release: release}
+				w = &mediaTraceResponse{ResponseWriter: w, trace: trace}
+			}
+			finished := make(chan error, 1)
+			go func() { _, err := CopyMediaContext(r.Context(), w, reader, 7); finished <- err }()
+			<-entered
+			now := time.Now().Add(6 * time.Second)
+			trace.progress(now)
+			trace.progress(now.Add(time.Second))
+			records := log.records(t)
+			if len(records) != 1 || records[0]["phase"] != "blocked" || records[0]["wait_phase"] != phase || records[0]["level"] != "WARN" {
+				close(release)
+				<-finished
+				t.Fatalf("ordinary-client blocked observation: %#v", records)
+			}
+			close(release)
+			if err := <-finished; err != nil {
+				t.Fatal(err)
+			}
+			trace.Finish()
+			records = log.records(t)
+			final := records[len(records)-1]
+			if final["written_bytes"] != float64(7) || final["detailed"] != false || final["phase_us"] == nil {
+				t.Fatalf("missing ordinary summary: %#v", final)
+			}
+			if strings.Contains(log.String(), "PRIVATE") {
+				t.Fatal("private request data leaked")
+			}
+		})
+	}
+}
+
+func TestMediaTraceDoesNotEmitBlockedBeforeAuthentication(t *testing.T) {
+	log := &traceLog{}
+	r := httptest.NewRequest("GET", "/media", nil)
+	_, _, trace := BeginMediaTrace(httptest.NewRecorder(), r, slog.New(slog.NewJSONHandler(log, nil)), traceSession)
+	trace.progress(time.Now().Add(time.Minute))
+	if len(log.records(t)) != 0 {
+		t.Fatal("unauthenticated heartbeat")
+	}
+	trace.Finish()
+}
+
 func TestMediaTraceSeparatesTLSHeadersAndBodyAndRedactsProviderData(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

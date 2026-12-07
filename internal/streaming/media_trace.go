@@ -44,6 +44,8 @@ type MediaTrace struct {
 	maxReadUS, maxWriteUS   int64
 	window                  time.Time
 	events, suppressed      int
+	lastBlocked             time.Time
+	phaseUS                 map[string]int64
 }
 
 // BeginMediaTrace runs before native authentication so missing headers and
@@ -64,7 +66,7 @@ func BeginMediaTrace(w http.ResponseWriter, r *http.Request, logger *slog.Logger
 	now := time.Now()
 	t := &MediaTrace{logger: logger, ctx: r.Context(), id: id, client: client, session: session,
 		started: now, phaseStarted: now, phase: "authorization", start: -1, end: -1, size: -1,
-		done: make(chan struct{}), window: now,
+		done: make(chan struct{}), window: now, phaseUS: make(map[string]int64),
 		detailed: client != "" && len(r.Header.Values(MediaDetailHeader)) == 1 && r.Header.Get(MediaDetailHeader) == "1"}
 	r = r.WithContext(context.WithValue(r.Context(), mediaTraceKey{}, t))
 	w.Header().Set(MediaRequestIDHeader, id)
@@ -85,24 +87,22 @@ func (t *MediaTrace) Authenticated(user int64, device string) {
 	if uuidPattern.MatchString(device) {
 		t.device = device
 	}
-	t.emitLocked("authorized", slog.Int64("wait_us", time.Since(t.phaseStarted).Microseconds()))
+	t.phaseUS["authorization"] = time.Since(t.phaseStarted).Microseconds()
+	t.emitLocked("authorized", slog.Int64("wait_us", t.phaseUS["authorization"]))
 	t.phase, t.phaseStarted = "handler", time.Now()
-	detail := t.detailed
 	t.mu.Unlock()
-	if detail {
-		go func() {
-			ticker := time.NewTicker(5 * time.Second)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-t.done:
-					return
-				case now := <-ticker.C:
-					t.progress(now)
-				}
+	go func() {
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-t.done:
+				return
+			case now := <-ticker.C:
+				t.progress(now)
 			}
-		}()
-	}
+		}
+	}()
 }
 
 func (t *MediaTrace) progress(now time.Time) {
@@ -112,6 +112,13 @@ func (t *MediaTrace) progress(now time.Time) {
 		return
 	}
 	t.emitLocked("progress", t.statsLocked(now)...)
+	// An ordinary client still leaves a bounded account of where a hung
+	// request is waiting. Detailed mode adds the regular five-second ledger.
+	if t.phase != "handler" && now.Sub(t.phaseStarted) >= 5*time.Second &&
+		(t.lastBlocked.IsZero() || now.Sub(t.lastBlocked) >= 30*time.Second) {
+		t.lastBlocked = now
+		t.emitLocked("blocked", t.statsLocked(now)...)
+	}
 }
 
 // Phase names are fixed call-site labels, never values from a URL/provider.
@@ -126,7 +133,14 @@ func (t *MediaTrace) Phase(phase string) func(error) {
 	return func(err error) {
 		t.mu.Lock()
 		defer t.mu.Unlock()
-		t.emitLocked(phase, slog.Int64("wait_us", time.Since(start).Microseconds()), slog.String("code", mediaTraceCode(err)))
+		wait := time.Since(start)
+		if len(t.phaseUS) < 32 || t.phaseUS[phase] != 0 {
+			t.phaseUS[phase] += wait.Microseconds()
+		}
+		t.emitLocked(phase, slog.Int64("wait_us", wait.Microseconds()), slog.String("code", mediaTraceCode(err)))
+		if wait >= 2*time.Second {
+			t.emitLocked("slow_phase", slog.String("operation", phase), slog.Int64("wait_us", wait.Microseconds()), slog.String("code", mediaTraceCode(err)))
+		}
 		if err != nil {
 			t.code, t.failurePhase = mediaTraceCode(err), phase
 		}
@@ -332,7 +346,7 @@ func (t *MediaTrace) emitLocked(phase string, attrs ...slog.Attr) {
 		return
 	}
 	if phase != "finished" {
-		if !t.detailed || t.user == 0 {
+		if t.user == 0 || !t.detailed && phase != "blocked" && phase != "slow_phase" {
 			return
 		}
 		if time.Since(t.window) >= time.Minute {
@@ -348,7 +362,7 @@ func (t *MediaTrace) emitLocked(phase string, attrs ...slog.Attr) {
 		slog.String("session_id", t.session), slog.Int64("user_id", t.user), slog.String("device_id", t.device),
 		slog.String("source", t.source), slog.Int64("elapsed_us", time.Since(t.started).Microseconds())}
 	level := slog.LevelInfo
-	if phase == "finished" && t.code != "ok" && t.code != "cancelled" {
+	if phase == "blocked" || phase == "slow_phase" || phase == "finished" && t.code != "ok" && t.code != "cancelled" {
 		level = slog.LevelWarn
 	}
 	t.logger.LogAttrs(t.ctx, level, "media delivery", append(base, attrs...)...)
@@ -375,7 +389,7 @@ func (t *MediaTrace) Finish() {
 			t.code = "http_error"
 		}
 	}
-	attrs = append(attrs, slog.Int("status", t.status), slog.String("code", t.code), slog.String("failure_phase", t.failurePhase), slog.Int("suppressed_events", t.suppressed))
+	attrs = append(attrs, slog.Int("status", t.status), slog.String("code", t.code), slog.String("failure_phase", t.failurePhase), slog.Int("suppressed_events", t.suppressed), slog.Bool("detailed", t.detailed), slog.Any("phase_us", t.phaseUS))
 	t.emitLocked("finished", attrs...)
 	t.finished = true
 	close(t.done)
