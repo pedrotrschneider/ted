@@ -8,7 +8,7 @@ The owner's home-outage requirement changes the placement recommendation: prefer
 
 The future Teddy "Stremio mode" is context for this hosting choice, not an approved implementation in this task. Moving AIOStreams alone does not make current Teddy work without TED. No client fallback authentication, credential distribution, direct playback or event-reconciliation design is selected here.
 
-If avoiding an additional container is the priority, investigate Midnight first, then ForTheWeak and Kuu as public trial candidates. None is verified here as an approved, compatible production backend for the whole TED server. Existing public clients and templates are useful integration evidence; they do not establish permission for TED's background/bulk workload.
+If avoiding an independently operated cloud instance is the priority, Midnight, ForTheWeak and Kuu are public trial candidates. None is verified here as an approved, compatible production backend for the whole TED server. Existing public clients and templates are useful integration evidence; they do not establish permission for TED's background/bulk workload. The earlier preference for Midnight was based on its optional Search API client evidence; normal Stremio stream responses may suit TED equally well, so that evidence alone does not establish a better host.
 
 Do not confuse Midnight's **ForTheWeebs** instances with Yeb's **ForTheWeak** instances. They are separate operators and configurations do not automatically transfer between them.
 
@@ -52,7 +52,7 @@ Source lookup processes JSON and release information. With TED retaining media d
 
 | Area | What TED would control | Remaining constraint |
 | --- | --- | --- |
-| Search API | Enable and authenticate it | Deployed API/version and configured results still need validation |
+| Stream lookup | Choose the normal Stremio resource or enable the optional Search API | The deployed response and its source identities still need validation |
 | Add-on count and request throttles | Tune local instance settings | More parallel requests still cost CPU/connections and consume upstream quotas |
 | Source availability | Select add-ons and their upstream instances | Their outages, host policies, credentials and IP restrictions remain |
 | RD delivery | Keep resolution and byte delivery in TED | RD account/provider limits remain; all relevant fetches must use the intended egress |
@@ -61,6 +61,8 @@ Source lookup processes JSON and release information. With TED retaining media d
 | Server users | No ElfHosted household policy on our own instance | Rules of the external services actually used still apply |
 
 The current upstream settings document an enabled search API, a **15-add-on** default and **five stream API calls per IP per ten seconds**. Those are operator-controlled settings, not permanent product ceilings. Stream-type policies and regex access are configurable too [S4]. Adjust the local throttles for TED's shared egress and bounded bulk planning rather than describing self-hosting as automatically unlimited.
+
+The optional Search API fetches streams for a known ID; Cinemeta still supplies title search. It is not required if the normal Stremio stream resource preserves TED's needed information. Each route can have its own throttles; the stream API defaults above are not a measured limit for every protocol or public host. Upstream also documents optional stream metadata in Stremio responses (`PROVIDE_STREAM_DATA`), but its availability and shape must be verified rather than inferred from the REST API [S4].
 
 Self-hosting the aggregator does **not** self-host Torrentio, Comet, MediaFusion or every indexer behind it. Every remote component keeps its own restrictions. The Oracle/IP caveat above needs validation against the intended sources, rather than being treated as a blanket rejection of cloud hosting. No VPN/proxy workaround is selected.
 
@@ -97,7 +99,7 @@ Core Builds' documentation is primary evidence for its own template compatibilit
 
 Before using one as TED's only aggregator, establish:
 
-1. The structured API works with an administrator-owned configuration and the expected authenticated endpoint. An anonymous 401/403 or a working configure page alone is insufficient.
+1. Stream lookup works with an administrator-owned configuration through a supported protocol. Test the normal Stremio stream resource; the separate structured Search API is optional. An anonymous 401/403 or a working configure page alone is insufficient.
 2. The operator permits one shared server configuration, background next-episode lookup and bounded bulk download planning. Lack of a published prohibition is not documented support; do not assume ElfHosted's particular rules apply to every community host either.
 3. Required upstream sources and raw identity-bearing results survive host stream-type policies, filters, deduplication and any proxy wrapping.
 4. Effective per-IP/configuration limits, retry behavior and cache handling fit TED's aggregate workload. Avoid sending a device address to evade the server's limit.

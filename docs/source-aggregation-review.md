@@ -20,13 +20,21 @@ The owner's home-outage scenario makes external placement preferable to hosting 
 
 AIOStreams' use of Stremio-compatible resource formats does not require keeping a Stremio account for discovery. Removing the account-based integration does not mean removing every third-party protocol name or rewriting persisted identifiers containing `stremio`.
 
+## Stream lookup is separate from catalog search
+
+Cinemeta continues to handle title search, discovery and canonical IDs. TED then requests sources for a known movie/episode. There are two potential AIOStreams integration routes: the ordinary Stremio `stream` resource already understood by TED's protocol adapter, or AIOStreams' optional `GET /api/v1/search` endpoint. Despite its name, that endpoint accepts media type/ID and returns streams; it does not search the catalog by title. Both routes return JSON and use AIOStreams' stream-processing pipeline [A1].
+
+The optional endpoint provides normalized result fields and a separate per-source error envelope, which may simplify some adapter work. Its availability is **not a mandatory migration or hosting requirement**. The normal stream resource remains a valid candidate. Whichever route is chosen must preserve torrent/file identity, variant provenance, headers and TED's failure/cancellation rules. API fields can be null; enabling the endpoint does not establish that those contracts work.
+
+The earlier review overstated disabled Search API access as a technical hosting blocker. That is corrected here. Compare actual stream-response data and permitted workload before choosing the transport; do not confuse Cinemeta text search with source lookup by ID.
+
 ## ElfHosted: public versus private
 
 These are vendor-published conditions checked on the review date, not measurements of a configured subscription.
 
 | Feature | Free public instance | Private instance | TED consequence |
 | --- | --- | --- | --- |
-| Structured stream-search API | Disabled | Enabled | The preferred backend adapter requires private hosting [E1, A1] |
+| Optional AIOStreams Search API | Disabled | Enabled | This integration route is unavailable publicly; it does not by itself rule out the normal Stremio stream resource [E1, A1] |
 | Torrentio | Disabled | Enabled according to upstream deployment guidance | Public source coverage differs materially [E1, A2] |
 | Plain HTTP stream results | Disabled | Configurable | Public excludes TED's possible direct-HTTP source path [E1] |
 | P2P stream results | Disabled | Disabled initially; configurable | Raw torrent discovery and actual P2P playback are separate; TED must still resolve eligible hashes through RD [E1] |
@@ -34,9 +42,9 @@ These are vendor-published conditions checked on the review date, not measuremen
 | Per-configuration connection cap | Yes | None at add-on level | Private still has host/provider/resource constraints [E1] |
 | Add-ons per public configuration | 20 | Instance settings require verification | Public cap is documented; do not assume a private numeric cap [E3] |
 
-The public service's terms exclude automated and bulk use and provide no uptime commitment or private-customer support [E2]. TED's prefetch, retry and per-episode bulk source planning make public use a poor fit even if a Stremio resource endpoint returns a successful response. Do not work around the disabled API using another public route.
+The public service's terms exclude automated and bulk use and provide no uptime commitment or private-customer support [E2]. TED's prefetch, retry and per-episode bulk source planning make public use a poor fit even if a Stremio resource endpoint returns a successful response. Using a supported alternative protocol is legitimate when the host permits the workload; it does not override published usage restrictions.
 
-The disabled API is **stream lookup for a known movie/episode**, not Cinemeta text search. Retaining Cinemeta Search/Discover does not resolve the AIOStreams integration restriction. Jellyfin integration being disabled on public instances is irrelevant to TED's native architecture; no Jellyfin compatibility layer is needed.
+The disabled API is **stream lookup for a known movie/episode**, not Cinemeta text search. Its absence alone does not establish that TED cannot integrate. Jellyfin integration being disabled on public instances is also irrelevant to TED's native architecture; no Jellyfin compatibility layer is needed.
 
 ### Rate allowances and workload
 
@@ -76,7 +84,7 @@ Debridge is not a drop-in replacement for TED's RD inventory and exact-file work
 
 The existing separation between the shared discovery connection and personal history makes the narrower migration feasible. Relevant code is [add-on provider ownership](../internal/addons/provider.go), [source protocol](../internal/addons/protocol.go), [lookup/playback](../internal/addons/playback.go), [HTTP source delivery](../internal/addons/http.go), [source preferences](../internal/addons/preferences.go), [server add-on controls](../internal/httpapi/addon_account.go), [native source routes](../internal/httpapi/native_addons.go), [Stremio add-on transport](../internal/stremio/addons.go), [Cinemeta](../internal/cinemeta) and [metadata](../internal/metadata).
 
-Use a small named HTTP adapter rather than introducing a plug-in framework. AIOStreams provides a structured stream-search endpoint with configuration authentication and per-source errors [A1]. Its current source exposes nullable hash/file index, URL, headers and generated binge-group information; the result's `addon` field is a display name, not the original manifest ID [A3]. This is promising for RD discovery but does not prove every configured add-on returns the required identity or existing preference keys can be reused.
+Use a small named HTTP adapter rather than introducing a plug-in framework. First compare the normal Stremio stream resource with the optional AIOStreams-specific endpoint; reusing TED's current protocol is a valid approach. The optional API's current source exposes nullable hash/file index, URL, headers and generated binge-group information; the result's `addon` field is a display name, not the original manifest ID [A3]. Neither its field list nor an ordinary stream response proves every configured add-on supplies the required identity or existing preference keys can be reused.
 
 Work remaining:
 
@@ -93,7 +101,7 @@ Planning allowance: approximately **7–12 focused engineering days**, including
 
 An appropriate private endpoint should demonstrate:
 
-- Authenticated API access with actual host settings, useful failures, effective rate allowances and source coverage; no assumption that defaults match upstream documentation.
+- Authenticated stream lookup through the chosen supported protocol, with actual host settings, useful failures, effective rate allowances and source coverage; no assumption that defaults match upstream documentation or that the optional Search API is required.
 - Stable movie/episode and release/file identity, distinct add-on variants, season-pack exact-file selection, and compatible favorites/Recent/binge behavior.
 - Cancellation, retries, overlapping lookups and endpoint replacement without stale work publishing; retained mappings and personal history survive disconnection.
 - Actual playback, forward/backward ranged seeks, link expiry/renewal, pause/resume and a substantial offline download. If the host transfers bytes, measure aggregate concurrent traffic and provider egress behavior with TED's other RD operations.
