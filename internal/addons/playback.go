@@ -74,14 +74,9 @@ func (s *Service) createSession(ctx context.Context, auth *accounts.NativeAuth, 
 	if cacheOnly && (!warm || v.source.InfoHash == "") {
 		return streaming.NativeSession{}, ErrPreparation
 	}
-	resolvedAt := time.Now()
+	var resolveTime time.Duration
 	if !warm {
-		var resolvedSource Source
-		resolvedSource, err = s.resolveRD(bounded, v.source)
-		resolvedAt = time.Now()
-		if err == nil {
-			p, err = s.preparePlayback(bounded, resolvedSource)
-		}
+		p, resolveTime, err = s.prepareSelected(bounded, auth, g, v, sourceID)
 	}
 	cancel()
 	if err != nil {
@@ -166,7 +161,7 @@ func (s *Service) createSession(ctx context.Context, auth *accounts.NativeAuth, 
 	published = true
 	if s.logger != nil {
 		s.logger.Info("selected media prepared", "session_id", session, "rd_direct", p.Source.RDFile != nil,
-			"resolve_ms", resolvedAt.Sub(started).Milliseconds(), "validation_and_publish_ms", time.Since(resolvedAt).Milliseconds(), "elapsed_ms", time.Since(started).Milliseconds())
+			"resolve_ms", resolveTime.Milliseconds(), "validation_and_publish_ms", (time.Since(started) - resolveTime).Milliseconds(), "elapsed_ms", time.Since(started).Milliseconds())
 	}
 	resume := state.Position / 10000
 	subtitles := make([]streaming.NativeSubtitle, 0, len(p.Source.Subtitles))
@@ -282,7 +277,13 @@ func (s *Service) renew(ctx context.Context, g accounts.NativeGrant, session str
 			return prepared{}, e
 		}
 		for _, source := range sources {
-			if source.ReleaseKey() == key {
+			if sameRenewalFile(old.Source, source) {
+				if old.Source.InfoHash != "" && old.Source.RDFile == nil {
+					if source.FallbackURL == "" {
+						continue
+					}
+					source.URL, source.Headers = source.FallbackURL, source.FallbackHeaders
+				}
 				matches = append(matches, source)
 			}
 		}
@@ -326,6 +327,20 @@ func (s *Service) renew(ctx context.Context, g accounts.NativeGrant, session str
 	return fresh, nil
 }
 
+func sameRenewalFile(old, fresh Source) bool {
+	if old.ReleaseKey() == fresh.ReleaseKey() {
+		return true
+	}
+	// AIOS may replace a rounded discovery size with an exact value later.
+	// Compare the torrent/file identity here; renewal still verifies actual
+	// byte length, both end fingerprints and any pinned ETag before publishing.
+	if old.AIOStreams == nil || fresh.AIOStreams == nil || old.InfoHash == "" || fresh.InfoHash == "" || old.Filename == "" || fresh.Filename == "" {
+		return false
+	}
+	old.VideoSize, fresh.VideoSize = 0, 0
+	return old.ReleaseKey() == fresh.ReleaseKey()
+}
+
 func torrentSelection(s Source) realdebrid.TorrentSelection {
 	bytes := s.VideoSize
 	if s.AIOStreams != nil && s.Filename != "" && s.RDFile == nil {
@@ -337,6 +352,9 @@ func torrentSelection(s Source) realdebrid.TorrentSelection {
 	return realdebrid.TorrentSelection{Hash: s.InfoHash, Index: s.FileIndex, Filename: s.Filename, Bytes: bytes}
 }
 func (s *Service) resolveRD(ctx context.Context, source Source) (Source, error) {
+	return s.resolveRDSelection(ctx, source, false)
+}
+func (s *Service) resolveRDSelection(ctx context.Context, source Source, videos bool) (Source, error) {
 	if source.InfoHash == "" {
 		return source, nil
 	}
@@ -352,6 +370,8 @@ func (s *Service) resolveRD(ctx context.Context, source Source) (Source, error) 
 	var result realdebrid.Resolved
 	if source.RDFile != nil {
 		want, result, e = s.RD.ResolvePinned(ctx, source.RDScope, *source.RDFile)
+	} else if videos {
+		want, result, e = s.RD.ResolveVideoSelection(ctx, torrentSelection(source))
 	} else {
 		want, result, e = s.RD.ResolveSelection(ctx, torrentSelection(source))
 	}

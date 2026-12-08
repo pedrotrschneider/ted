@@ -139,20 +139,22 @@ type Subtitle struct {
 	Headers  map[string]string `json:"request_headers,omitempty"`
 }
 type Source struct {
-	InfoHash    string                  `json:"info_hash,omitempty"`
-	FileIndex   *int64                  `json:"file_index,omitempty"`
-	RDFile      *realdebrid.FileRequest `json:"rd_file,omitempty"`
-	RDScope     string                  `json:"rd_scope,omitempty"`
-	URL         string                  `json:"url"`
-	Name        string                  `json:"name"`
-	Description string                  `json:"description"`
-	Filename    string                  `json:"filename"`
-	VideoHash   string                  `json:"video_hash"`
-	VideoSize   int64                   `json:"video_size"`
-	BingeGroup  string                  `json:"binge_group"`
-	Headers     map[string]string       `json:"headers"`
-	Subtitles   []Subtitle              `json:"subtitles"`
-	AIOStreams  *AIOStreamsMetadata     `json:"aiostreams,omitempty"`
+	InfoHash        string                  `json:"info_hash,omitempty"`
+	FileIndex       *int64                  `json:"file_index,omitempty"`
+	RDFile          *realdebrid.FileRequest `json:"rd_file,omitempty"`
+	RDScope         string                  `json:"rd_scope,omitempty"`
+	URL             string                  `json:"url"`
+	FallbackURL     string                  `json:"fallback_url,omitempty"`
+	FallbackHeaders map[string]string       `json:"fallback_headers,omitempty"`
+	Name            string                  `json:"name"`
+	Description     string                  `json:"description"`
+	Filename        string                  `json:"filename"`
+	VideoHash       string                  `json:"video_hash"`
+	VideoSize       int64                   `json:"video_size"`
+	BingeGroup      string                  `json:"binge_group"`
+	Headers         map[string]string       `json:"headers"`
+	Subtitles       []Subtitle              `json:"subtitles"`
+	AIOStreams      *AIOStreamsMetadata     `json:"aiostreams,omitempty"`
 }
 
 func (s Source) String() string   { return "Add-on source [URL and headers redacted]" }
@@ -239,9 +241,6 @@ func parseSource(raw json.RawMessage) (Source, error) {
 		if slices.Contains([]string{".m3u8", ".mpd", ".zip", ".rar", ".7z", ".gz", ".tgz", ".tar", ".bz2", ".xz", ".torrent", ".html", ".htm"}, strings.ToLower(pathExtension(u.Path))) {
 			return Source{}, ErrUnsupported
 		}
-	} else {
-		// Never retain an add-on's resolver URL as a fallback for identified RD media.
-		wire.URL = ""
 	}
 	if len(wire.Subtitles) > 64 || len(wire.Hints.Proxy.Request) > 32 || !textOK(wire.Hints.Filename, 1024) || !textOK(wire.Hints.VideoHash, 128) || !textOK(wire.Hints.BingeGroup, 512) || wire.Hints.VideoSize < 0 || wire.Hints.VideoSize > 32<<40 {
 		return Source{}, ErrIncomplete
@@ -281,10 +280,17 @@ func parseSource(raw json.RawMessage) (Source, error) {
 		sub.Label = label(sub.Label, 256)
 		subtitles = append(subtitles, sub)
 	}
+	fallbackURL := ""
+	var fallbackHeaders map[string]string
 	if hash != "" {
+		if originalURL != nil && !slices.Contains([]string{".m3u8", ".mpd", ".zip", ".rar", ".7z", ".gz", ".tgz", ".tar", ".bz2", ".xz", ".torrent", ".html", ".htm"}, strings.ToLower(pathExtension(originalURL.Path))) {
+			fallbackURL = wire.URL
+			fallbackHeaders = headers
+		}
+		wire.URL = ""
 		headers = map[string]string{}
 	}
-	return Source{InfoHash: hash, FileIndex: wire.FileIndex, URL: wire.URL, Name: label(wire.Name, 256), Description: label(description, 4096), Filename: wire.Hints.Filename, VideoHash: wire.Hints.VideoHash, VideoSize: wire.Hints.VideoSize, BingeGroup: wire.Hints.BingeGroup, Headers: headers, Subtitles: subtitles, AIOStreams: aio}, nil
+	return Source{InfoHash: hash, FileIndex: wire.FileIndex, URL: wire.URL, FallbackURL: fallbackURL, FallbackHeaders: fallbackHeaders, Name: label(wire.Name, 256), Description: label(description, 4096), Filename: wire.Hints.Filename, VideoHash: wire.Hints.VideoHash, VideoSize: wire.Hints.VideoSize, BingeGroup: wire.Hints.BingeGroup, Headers: headers, Subtitles: subtitles, AIOStreams: aio}, nil
 }
 
 var torrentHash = regexp.MustCompile(`^[a-f0-9]{40}$`)

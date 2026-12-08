@@ -63,6 +63,10 @@ The above retest predates implementation. Later bounded requests at `07:21 UTC` 
 
 The later owner playback failure on TED 0.3.11 was investigated through TED's uploaded Android logs and read-only RD inventory API, not local Mac logs. Two identified packs have unique correct filenames but approximate AIOS byte hints; discovery now uses the unique filename within the supplied torrent/hash/index and pins RD's verified path/bytes afterward. Empty magnet metadata remains pending. The other observed RD entries were one downloaded and one provider error despite AIOS cache hints. See [the failure evidence and limits](source-aggregation-review.md#supported-one-line-formatter-footer). No whole-pack selection, media request, RD write or viewing report was used for diagnosis.
 
+## Current cold-preparation fallback policy
+
+The owner's later December 8 instruction supersedes the exact-file-only/no-URL-fallback policy: selected add-on series try a video-only RD pack, the requested file on any RD error (including pending/downloading/archives), then the URL listed on that same selected result. Movies skip the pack. New lookups retain that URL and validated headers privately; older cached handles need Reload. RD already reads torrent metadata before selection, so filtering the existing file list adds no metadata request on the healthy path. Cold strategies share the existing thirty-second budget and stop on cancellation or TED authorization/source/configuration changes. Active media keeps its chosen transport and byte pins; no different result/release is selected. Saved mappings keep their exact-file recovery. Automated protocol checks cover the chain; actual new-chain playback/seek/renewal remains owner acceptance after deployment. See [the implementation checkpoint](../IMPLEMENTATION.md#series-video-pack--exact-file--add-on-url-preparation--december-8).
+
 ## Original direct checks — before formatter changes
 
 ### Working trees, network and manifest

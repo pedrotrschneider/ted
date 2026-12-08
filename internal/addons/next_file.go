@@ -181,7 +181,14 @@ func (w *nextFileWorker) Work(ctx context.Context, j *river.Job[nextFileArgs]) e
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	_, _, err = w.s.RD.ResolveSelection(ctx, torrentSelection(v.source))
+	if v.media.Kind == "episode" {
+		pack, cancel := selectionContext(ctx, 2)
+		_, _, err = w.s.RD.ResolveVideoSelection(pack, torrentSelection(v.source))
+		cancel()
+	}
+	if v.media.Kind != "episode" || err != nil && ctx.Err() == nil {
+		_, _, err = w.s.RD.ResolveSelection(ctx, torrentSelection(v.source))
+	}
 	var delayed interface{ RetryAfter() time.Duration }
 	if errors.As(err, &delayed) && delayed.RetryAfter() > time.Minute {
 		return river.JobSnooze(delayed.RetryAfter())

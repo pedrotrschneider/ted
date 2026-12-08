@@ -24,6 +24,7 @@ type nextRDProtocol struct {
 	mu                      sync.Mutex
 	adds, selects, requests int
 	selected                bool
+	packed                  bool
 	entered, release        chan struct{}
 }
 
@@ -67,12 +68,13 @@ func (f *nextRDProtocol) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(`{"id":"NEXT"}`))
 	case path == "torrents/selectFiles/NEXT":
 		r.ParseForm()
-		if r.Form.Get("files") != "2" {
+		if r.Form.Get("files") != "2" && r.Form.Get("files") != "1,2" {
 			http.Error(w, "wrong selection", 400)
 			return
 		}
 		f.mu.Lock()
 		f.selected = true
+		f.packed = r.Form.Get("files") == "1,2"
 		f.selects++
 		f.mu.Unlock()
 		w.WriteHeader(204)
@@ -87,6 +89,13 @@ func (f *nextRDProtocol) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else if selected {
 			second = 1
 			links = append(links, "https://real-debrid.com/d/NEXT-2")
+			f.mu.Lock()
+			packed := f.packed
+			f.mu.Unlock()
+			if packed {
+				first = 1
+				links = append([]string{"https://real-debrid.com/d/NEXT-1"}, links...)
+			}
 		} else {
 			value["status"] = "waiting_files_selection"
 			value["progress"] = 0
@@ -123,7 +132,13 @@ func (t nextTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 
 func nextFileFixture(t *testing.T) (*Service, *accounts.NativeAuth, accounts.NativeGrant, selected, string, *nextRDProtocol) {
 	t.Helper()
-	s, auth, g, _, _ := fixture(t)
+	s, auth, g, v, id, protocol, _ := nextFileFixtureWithProvider(t)
+	return s, auth, g, v, id, protocol
+}
+
+func nextFileFixtureWithProvider(t *testing.T) (*Service, *accounts.NativeAuth, accounts.NativeGrant, selected, string, *nextRDProtocol, *providerFake) {
+	t.Helper()
+	s, auth, g, _, provider := fixture(t)
 	ctx := context.Background()
 	id := choose(t, s, auth, g, fixtureMedia)
 	v, err := s.selectedForPlayback(ctx, g, fixtureMedia, id)
@@ -168,7 +183,7 @@ func nextFileFixture(t *testing.T) (*Service, *accounts.NativeAuth, accounts.Nat
 	if err != nil {
 		t.Fatal(err)
 	}
-	return s, auth, g, v, id, protocol
+	return s, auth, g, v, id, protocol, provider
 }
 func queuedNextFile(t *testing.T, s *Service, operation string) *river.Job[nextFileArgs] {
 	t.Helper()

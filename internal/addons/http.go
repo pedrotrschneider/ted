@@ -296,7 +296,10 @@ func (s *Service) prepare(ctx context.Context, source Source) (prepared, error) 
 	if err := validateMediaPrefix(data, res.Header.Get("Content-Type")); err != nil {
 		return prepared{}, err
 	}
-	if source.VideoSize > 0 && source.VideoSize != size {
+	// An AIOS discovery size can be rounded. URL fallback pins the actual
+	// response length and fingerprint; verified RD files retain exact sizes.
+	approximate := source.AIOStreams != nil && source.InfoHash != "" && source.RDFile == nil && source.URL == source.FallbackURL
+	if !approximate && source.VideoSize > 0 && source.VideoSize != size {
 		return prepared{}, ErrSelection
 	}
 	// Pin both ends of the selected file; renewal compares these bytes, size and

@@ -88,6 +88,9 @@ func TestAIOStreamsFooterIdentityPriorityAndPrivateMetadata(t *testing.T) {
 		if source.AIOStreams == nil || source.AIOStreams.Cached == nil || !*source.AIOStreams.Cached || source.AIOStreams.Proxied == nil || *source.AIOStreams.Proxied || !source.rdDirectPlay() {
 			t.Fatal("cache/proxy states were lost")
 		}
+		if source.FallbackURL != "https://cdn.example/private-file.mkv" {
+			t.Fatal("selected add-on URL was not retained privately")
+		}
 		stored, _ := json.Marshal(source)
 		var recovered Source
 		if json.Unmarshal(stored, &recovered) != nil || recovered.InfoHash != hash || !recovered.rdDirectPlay() || recovered.AIOStreams.Proxied == nil || *recovered.AIOStreams.Proxied {

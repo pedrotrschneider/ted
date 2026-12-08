@@ -172,3 +172,20 @@ func (c *Client) selectFile(ctx context.Context, d Detail, want FileRequest) err
 	_, err = c.request(ctx, "POST", "torrents/selectFiles/"+url.PathEscape(d.ID), url.Values{"files": {strconv.FormatInt(file.ID, 10)}}, nil)
 	return err
 }
+
+func (c *Client) selectVideoFiles(ctx context.Context, d Detail, want FileRequest) error {
+	if d.Hash != want.Hash {
+		return ErrMismatch
+	}
+	if _, err := individualTorrentFile(d, want); err != nil {
+		return err
+	}
+	ids := make([]string, 0, len(d.Files))
+	for _, file := range d.Files {
+		if file.Video && file.Bytes > 0 {
+			ids = append(ids, strconv.FormatInt(file.ID, 10))
+		}
+	}
+	_, err := c.request(ctx, "POST", "torrents/selectFiles/"+url.PathEscape(d.ID), url.Values{"files": {strings.Join(ids, ",")}}, nil)
+	return err
+}

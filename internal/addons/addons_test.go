@@ -57,6 +57,7 @@ type providerFake struct {
 	url                                      string
 	expired, ambiguous, unsupported, changed bool
 	variant                                  int
+	infoHash                                 string
 	requests                                 int
 	entered, release                         chan struct{}
 }
@@ -67,6 +68,7 @@ func (p *providerFake) handler(w http.ResponseWriter, r *http.Request) {
 	p.requests++
 	base := p.url
 	variant := p.variant
+	infoHash := p.infoHash
 	p.mu.Unlock()
 	if strings.Contains(r.URL.Path, "/stream/") {
 		target := base + "/media/old"
@@ -74,6 +76,9 @@ func (p *providerFake) handler(w http.ResponseWriter, r *http.Request) {
 			target = base + "/media/new"
 		}
 		source := map[string]any{"url": target, "name": "Fixture 720p", "description": "Direct file", "subtitles": []map[string]any{{"id": "english", "url": base + "/subtitle", "lang": "eng"}}, "behaviorHints": map[string]any{"filename": "fixture.mp4", "videoHash": "1234567890abcdef", "videoSize": 16000, "bingeGroup": "fixture-720p", "proxyHeaders": map[string]any{"request": map[string]string{"Authorization": "provider-only", "User-Agent": "Fixture"}}}}
+		if infoHash != "" {
+			source["description"] = "Direct file\n[TED-AIOS:1]|service:realdebrid|cached:true|type:debrid|hash:" + infoHash
+		}
 		if variant > 0 {
 			source["name"] = fmt.Sprintf("Release %d", variant)
 			source["behaviorHints"].(map[string]any)["bingeGroup"] = fmt.Sprintf("group-%d", variant)

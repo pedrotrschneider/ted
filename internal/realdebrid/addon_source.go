@@ -73,14 +73,20 @@ func sourceReady(d Detail) error {
 }
 
 func (s *Inventory) ResolveSelection(ctx context.Context, w TorrentSelection) (FileRequest, Resolved, error) {
-	return s.resolveSelection(ctx, w, true)
+	return s.resolveSelection(ctx, w, true, false)
+}
+
+// ResolveVideoSelection selects all video files on a new owned entry. Existing
+// account entries remain read-only, and resolution still pins the requested file.
+func (s *Inventory) ResolveVideoSelection(ctx context.Context, w TorrentSelection) (FileRequest, Resolved, error) {
+	return s.resolveSelection(ctx, w, true, true)
 }
 
 // Background preparation must never add a torrent or change file selection.
 func (s *Inventory) ResolveAvailableSelection(ctx context.Context, w TorrentSelection) (FileRequest, Resolved, error) {
-	return s.resolveSelection(ctx, w, false)
+	return s.resolveSelection(ctx, w, false, false)
 }
-func (s *Inventory) resolveSelection(ctx context.Context, w TorrentSelection, allowAdd bool) (FileRequest, Resolved, error) {
+func (s *Inventory) resolveSelection(ctx context.Context, w TorrentSelection, allowAdd, videos bool) (FileRequest, Resolved, error) {
 	if !hashPattern.MatchString(w.Hash) || w.Index != nil && (*w.Index < 0 || *w.Index >= 20000) {
 		return FileRequest{}, Resolved{}, ErrInvalid
 	}
@@ -109,6 +115,17 @@ func (s *Inventory) resolveSelection(ctx context.Context, w TorrentSelection, al
 	if e = conn.QueryRow(ctx, `SELECT owned_id,add_attempted FROM rd_addon_torrents WHERE scope=$1 AND hash=$2`, scope, w.Hash).Scan(&owned, &attempted); e != nil {
 		return FileRequest{}, Resolved{}, e
 	}
+	selectOwned := func(d Detail) error {
+		f, err := selectedTorrentFile(d, w)
+		if err != nil {
+			return err
+		}
+		want := FileRequest{Hash: w.Hash, Path: f.Path, Bytes: f.Bytes}
+		if videos {
+			return c.selectVideoFiles(ctx, d, want)
+		}
+		return c.selectFile(ctx, d, want)
+	}
 	finish := func(d Detail) (FileRequest, Resolved, error) {
 		if d.Hash != w.Hash {
 			return FileRequest{}, Resolved{}, ErrMismatch
@@ -122,21 +139,35 @@ func (s *Inventory) resolveSelection(ctx context.Context, w TorrentSelection, al
 		if e = conn.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM rd_addon_file_torrents WHERE scope=$1 AND hash=$2 AND path=$3 AND bytes=$4 AND (owned_id!='' OR add_attempted))`, scope, w.Hash, f.Path, f.Bytes).Scan(&individual); e != nil {
 			return want, Resolved{}, e
 		}
-		if individual {
+		if individual && !videos {
 			return s.resolveIndividualFile(ctx, conn, c, scope, want, allowAdd)
 		}
 		ready := sourceReady(d)
+		// A failed pack must not block the separately journaled exact-file
+		// strategy. A pending single-file entry does not create another copy.
+		selected := 0
+		for _, file := range d.Files {
+			if file.Selected {
+				selected++
+			}
+		}
+		if !videos && allowAdd && ready != nil && selected > 1 {
+			return s.resolveIndividualFile(ctx, conn, c, scope, want, true)
+		}
 		if errors.Is(ready, ErrRejected) {
 			return want, Resolved{}, ready
 		}
 		if !f.Selected {
+			if videos {
+				return want, Resolved{}, ErrPending
+			}
 			return s.resolveIndividualFile(ctx, conn, c, scope, want, allowAdd)
 		}
 		if ready != nil {
 			return want, Resolved{}, ready
 		}
 		resolved, e := c.ResolveFile(ctx, want)
-		if errors.Is(e, ErrArchive) {
+		if errors.Is(e, ErrArchive) && !videos {
 			return s.resolveIndividualFile(ctx, conn, c, scope, want, allowAdd)
 		}
 		if e == nil {
@@ -166,11 +197,7 @@ func (s *Inventory) resolveSelection(ctx context.Context, w TorrentSelection, al
 				if !allowAdd {
 					return FileRequest{}, Resolved{}, ErrPending
 				}
-				f, err := selectedTorrentFile(d, w)
-				if err != nil {
-					return FileRequest{}, Resolved{}, err
-				}
-				if e = c.selectFile(ctx, d, FileRequest{Hash: w.Hash, Path: f.Path, Bytes: f.Bytes}); e != nil {
+				if e = selectOwned(d); e != nil {
 					return FileRequest{}, Resolved{}, e
 				}
 				d, e = c.Torrent(ctx, owned)
@@ -300,11 +327,7 @@ func (s *Inventory) resolveSelection(ctx context.Context, w TorrentSelection, al
 		return FileRequest{}, Resolved{}, ErrMismatch
 	}
 	if d.Status == "waiting_files_selection" {
-		f, err := selectedTorrentFile(d, w)
-		if err != nil {
-			return FileRequest{}, Resolved{}, err
-		}
-		if e = c.selectFile(ctx, d, FileRequest{Hash: w.Hash, Path: f.Path, Bytes: f.Bytes}); e != nil {
+		if e = selectOwned(d); e != nil {
 			return FileRequest{}, Resolved{}, e
 		}
 		d, e = c.Torrent(ctx, added.ID)

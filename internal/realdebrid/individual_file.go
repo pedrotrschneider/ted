@@ -12,6 +12,11 @@ import (
 )
 
 func individualTorrentFile(d Detail, want FileRequest) (File, error) {
+	if len(d.Files) == 0 {
+		if err := sourceReady(d); err != nil {
+			return File{}, err
+		}
+	}
 	for _, file := range d.Files {
 		if file.Path == want.Path && file.Bytes == want.Bytes && file.Video {
 			return file, nil
@@ -137,7 +142,20 @@ func (s *Inventory) resolveIndividualFile(ctx context.Context, conn *pgxpool.Con
 			continue
 		}
 		if errors.Is(err, ErrPending) {
-			pending = true
+			selected := 0
+			for _, candidate := range d.Files {
+				if candidate.Selected {
+					selected++
+				}
+			}
+			// A pending pack is the reason to try the separately owned file;
+			// only an already pending individual entry suppresses another add.
+			if selected == 1 {
+				pending = true
+			}
+			continue
+		}
+		if errors.Is(err, ErrRejected) {
 			continue
 		}
 		return pinned, result, err
