@@ -36,7 +36,8 @@ func (s *Inventory) resolveIndividualFile(ctx context.Context, conn *pgxpool.Con
 	if err := conn.QueryRow(ctx, `SELECT owned_id,add_attempted FROM rd_addon_file_torrents WHERE scope=$1 AND hash=$2 AND path=$3 AND bytes=$4`, scope, want.Hash, want.Path, want.Bytes).Scan(&owned, &attempted); err != nil {
 		return want, Resolved{}, err
 	}
-	finish := func(d Detail) (FileRequest, Resolved, error) {
+	finish := func(inspection inspectedTorrent) (FileRequest, Resolved, error) {
+		d := inspection.detail
 		if d.Hash != want.Hash {
 			return want, Resolved{}, ErrMismatch
 		}
@@ -52,7 +53,7 @@ func (s *Inventory) resolveIndividualFile(ctx context.Context, conn *pgxpool.Con
 		}
 		pinned := want
 		pinned.TorrentID = d.ID
-		result, err := c.ResolveFile(ctx, pinned)
+		result, err := c.resolveInspectedFile(ctx, pinned, inspection)
 		if err != nil {
 			return pinned, Resolved{}, err
 		}
@@ -70,7 +71,8 @@ func (s *Inventory) resolveIndividualFile(ctx context.Context, conn *pgxpool.Con
 		}
 		return pinned, result, err
 	}
-	prepareOwned := func(d Detail) (FileRequest, Resolved, error) {
+	prepareOwned := func(inspection inspectedTorrent) (FileRequest, Resolved, error) {
+		d := inspection.detail
 		if d.Hash != want.Hash {
 			return want, Resolved{}, ErrMismatch
 		}
@@ -86,17 +88,17 @@ func (s *Inventory) resolveIndividualFile(ctx context.Context, conn *pgxpool.Con
 			if err != nil {
 				return want, Resolved{}, err
 			}
-			d, err = c.Torrent(ctx, d.ID)
+			inspection, err = c.inspectTorrent(ctx, d.ID)
 			if err != nil {
 				return want, Resolved{}, err
 			}
 		}
-		return finish(d)
+		return finish(inspection)
 	}
 	if owned != "" {
-		d, err := c.Torrent(ctx, owned)
+		inspection, err := c.inspectTorrent(ctx, owned)
 		if err == nil {
-			return prepareOwned(d)
+			return prepareOwned(inspection)
 		}
 		if !errors.Is(err, ErrNotFound) {
 			return want, Resolved{}, err
@@ -123,13 +125,14 @@ func (s *Inventory) resolveIndividualFile(ctx context.Context, conn *pgxpool.Con
 		if torrent.Hash != want.Hash || torrent.ID == want.TorrentID {
 			continue
 		}
-		d, err := c.Torrent(ctx, torrent.ID)
+		inspection, err := c.inspectTorrent(ctx, torrent.ID)
 		if err != nil {
 			if errors.Is(err, ErrNotFound) {
 				continue
 			}
 			return want, Resolved{}, err
 		}
+		d := inspection.detail
 		if d.Hash != want.Hash {
 			return want, Resolved{}, ErrMismatch
 		}
@@ -137,7 +140,7 @@ func (s *Inventory) resolveIndividualFile(ctx context.Context, conn *pgxpool.Con
 		if err != nil || !file.Selected {
 			continue
 		}
-		pinned, result, err := finish(d)
+		pinned, result, err := finish(inspection)
 		if errors.Is(err, ErrArchive) {
 			continue
 		}
@@ -186,9 +189,9 @@ func (s *Inventory) resolveIndividualFile(ctx context.Context, conn *pgxpool.Con
 	if err != nil {
 		return want, Resolved{}, err
 	}
-	d, err := c.Torrent(ctx, added.ID)
+	inspection, err := c.inspectTorrent(ctx, added.ID)
 	if err != nil {
 		return want, Resolved{}, err
 	}
-	return prepareOwned(d)
+	return prepareOwned(inspection)
 }

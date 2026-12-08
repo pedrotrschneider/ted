@@ -91,6 +91,9 @@ func TestVideoSelectionExcludesExtrasAndFallsBackToExactFile(t *testing.T) {
 				case r.URL.Path == "/unrestrict/link":
 					r.ParseForm()
 					filename := "ep2.mkv"
+					if strings.HasSuffix(r.Form.Get("link"), "/PACK-1") {
+						filename = "ep1.MKV"
+					}
 					if strings.HasSuffix(r.Form.Get("link"), "/archive") {
 						filename = "pack.rar"
 					}
@@ -109,8 +112,17 @@ func TestVideoSelectionExcludesExtrasAndFallsBackToExactFile(t *testing.T) {
 					t.Fatal("video pack did not resolve", err)
 				}
 				mu.Lock()
+				if info != 2 || adds != 1 {
+					t.Error("new pack did not reuse its post-selection inspection", info, adds)
+				}
+				mu.Unlock()
+				next, _, nextErr := s.ResolveVideoSelection(context.Background(), TorrentSelection{Hash: hash, Filename: "ep1.MKV", Bytes: 1000})
+				if nextErr != nil || next.TorrentID != "PACK" || next.Path != "/ep1.MKV" {
+					t.Fatal("next episode did not reuse the ready video pack", nextErr)
+				}
+				mu.Lock()
 				if info != 3 || adds != 1 {
-					t.Error("video filtering added a metadata request", info, adds)
+					t.Error("ready pack required another add or redundant metadata read", info, adds)
 				}
 				mu.Unlock()
 			} else {

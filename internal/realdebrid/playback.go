@@ -31,25 +31,49 @@ func (c *Client) ResolveFile(ctx context.Context, want FileRequest) (Resolved, e
 		}
 		return v.ResolveFile(ctx, want)
 	}
+	if err := c.authorizeFileRequest(ctx, want); err != nil {
+		return Resolved{}, err
+	}
+	inspection, err := c.inspectTorrent(ctx, want.TorrentID)
+	if err != nil {
+		return Resolved{}, err
+	}
+	return c.resolveAuthorizedFile(ctx, want, inspection)
+}
+
+func (c *Client) authorizeFileRequest(ctx context.Context, want FileRequest) error {
 	account, err := c.AccountID(ctx)
 	if err != nil {
-		return Resolved{}, err
+		return err
 	}
 	if account != want.AccountID {
-		return Resolved{}, ErrMismatch
+		return ErrMismatch
 	}
 	if !idPattern.MatchString(want.TorrentID) || !hashPattern.MatchString(want.Hash) || want.Bytes <= 0 {
-		return Resolved{}, ErrInvalid
+		return ErrInvalid
 	}
-	var raw rawDetail
-	if _, err = c.get(ctx, "torrents/info/"+url.PathEscape(want.TorrentID), &raw); err != nil {
+	return nil
+}
+
+// Reuse only the current live inspection, replacing it after any selection.
+// Independent resolution/renewal uses ResolveFile and reads RD again.
+func (c *Client) resolveInspectedFile(ctx context.Context, want FileRequest, inspection inspectedTorrent) (Resolved, error) {
+	if c.store != nil {
+		v, err := c.Snapshot(ctx)
+		if err != nil {
+			return Resolved{}, err
+		}
+		return v.resolveInspectedFile(ctx, want, inspection)
+	}
+	if err := c.authorizeFileRequest(ctx, want); err != nil {
 		return Resolved{}, err
 	}
-	detail, err := raw.public(want.TorrentID)
-	if err != nil {
-		return Resolved{}, err
-	}
-	if detail.Hash != want.Hash {
+	return c.resolveAuthorizedFile(ctx, want, inspection)
+}
+
+func (c *Client) resolveAuthorizedFile(ctx context.Context, want FileRequest, inspection inspectedTorrent) (Resolved, error) {
+	detail := inspection.detail
+	if inspection.scope != c.CredentialScope() || detail.ID != want.TorrentID || detail.Hash != want.Hash {
 		return Resolved{}, ErrMismatch
 	}
 	if detail.Status != "downloaded" || detail.Progress != 100 {
@@ -73,12 +97,12 @@ func (c *Client) ResolveFile(ctx context.Context, want FileRequest) (Resolved, e
 	if !chosen {
 		return Resolved{}, ErrMismatch
 	}
-	if len(raw.Links) != count {
+	if len(inspection.links) != count {
 		// Selecting a whole season can give RD one compressed pack rather than
 		// one link per selected file. Confirm that shape through unrestrict;
 		// never guess which episode a mismatched link represents.
-		if count > 1 && len(raw.Links) == 1 {
-			result, e := c.unrestrictFile(ctx, raw.Links[0])
+		if count > 1 && len(inspection.links) == 1 {
+			result, e := c.unrestrictFile(ctx, inspection.links[0])
 			if e != nil {
 				return Resolved{}, e
 			}
@@ -88,10 +112,10 @@ func (c *Client) ResolveFile(ctx context.Context, want FileRequest) (Resolved, e
 		}
 		return Resolved{}, ErrIncomplete
 	}
-	if index < 0 || index >= len(raw.Links) {
+	if index < 0 || index >= len(inspection.links) {
 		return Resolved{}, ErrIncomplete
 	}
-	result, err := c.unrestrictFile(ctx, raw.Links[index])
+	result, err := c.unrestrictFile(ctx, inspection.links[index])
 	if err != nil {
 		return Resolved{}, err
 	}

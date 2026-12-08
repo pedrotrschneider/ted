@@ -314,23 +314,43 @@ type rawDetail struct {
 	Links []string `json:"links"`
 }
 
+// A live response for this operation only. Private links and their credential
+// scope never enter public Detail values or durable inventory JSON.
+type inspectedTorrent struct {
+	detail Detail
+	links  []string
+	scope  string
+}
+
+func (inspectedTorrent) String() string     { return "RD torrent inspection [links redacted]" }
+func (v inspectedTorrent) GoString() string { return v.String() }
+
 func (c *Client) Torrent(ctx context.Context, id string) (Detail, error) {
+	inspection, err := c.inspectTorrent(ctx, id)
+	return inspection.detail, err
+}
+
+func (c *Client) inspectTorrent(ctx context.Context, id string) (inspectedTorrent, error) {
 	if c.store != nil {
 		v, err := c.Snapshot(ctx)
 		if err != nil {
-			return Detail{}, err
+			return inspectedTorrent{}, err
 		}
-		return v.Torrent(ctx, id)
+		return v.inspectTorrent(ctx, id)
 	}
 	if !idPattern.MatchString(id) {
-		return Detail{}, ErrInvalid
+		return inspectedTorrent{}, ErrInvalid
 	}
 	var raw rawDetail
 	_, err := c.get(ctx, "torrents/info/"+url.PathEscape(id), &raw)
 	if err != nil {
-		return Detail{}, err
+		return inspectedTorrent{}, err
 	}
-	return raw.public(id)
+	detail, err := raw.public(id)
+	if err != nil {
+		return inspectedTorrent{}, err
+	}
+	return inspectedTorrent{detail: detail, links: raw.Links, scope: c.CredentialScope()}, nil
 }
 func (raw rawDetail) public(id string) (Detail, error) {
 	torrent, err := raw.rawTorrent.public()

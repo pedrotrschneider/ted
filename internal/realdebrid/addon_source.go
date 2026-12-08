@@ -126,7 +126,8 @@ func (s *Inventory) resolveSelection(ctx context.Context, w TorrentSelection, al
 		}
 		return c.selectFile(ctx, d, want)
 	}
-	finish := func(d Detail) (FileRequest, Resolved, error) {
+	finish := func(inspection inspectedTorrent) (FileRequest, Resolved, error) {
+		d := inspection.detail
 		if d.Hash != w.Hash {
 			return FileRequest{}, Resolved{}, ErrMismatch
 		}
@@ -166,7 +167,7 @@ func (s *Inventory) resolveSelection(ctx context.Context, w TorrentSelection, al
 		if ready != nil {
 			return want, Resolved{}, ready
 		}
-		resolved, e := c.ResolveFile(ctx, want)
+		resolved, e := c.resolveInspectedFile(ctx, want, inspection)
 		if errors.Is(e, ErrArchive) && !videos {
 			return s.resolveIndividualFile(ctx, conn, c, scope, want, allowAdd)
 		}
@@ -188,8 +189,9 @@ func (s *Inventory) resolveSelection(ctx context.Context, w TorrentSelection, al
 		return want, resolved, e
 	}
 	if owned != "" {
-		d, err := c.Torrent(ctx, owned)
+		inspection, err := c.inspectTorrent(ctx, owned)
 		if err == nil {
+			d := inspection.detail
 			if d.Hash != w.Hash {
 				return FileRequest{}, Resolved{}, ErrMismatch
 			}
@@ -200,12 +202,12 @@ func (s *Inventory) resolveSelection(ctx context.Context, w TorrentSelection, al
 				if e = selectOwned(d); e != nil {
 					return FileRequest{}, Resolved{}, e
 				}
-				d, e = c.Torrent(ctx, owned)
+				inspection, e = c.inspectTorrent(ctx, owned)
 				if e != nil {
 					return FileRequest{}, Resolved{}, e
 				}
 			}
-			return finish(d)
+			return finish(inspection)
 		}
 		if !errors.Is(err, ErrNotFound) {
 			return FileRequest{}, Resolved{}, err
@@ -242,13 +244,14 @@ func (s *Inventory) resolveSelection(ctx context.Context, w TorrentSelection, al
 			return FileRequest{}, Resolved{}, false, nil
 		}
 		checked[id] = true
-		d, e := c.Torrent(ctx, id)
+		inspection, e := c.inspectTorrent(ctx, id)
 		if errors.Is(e, ErrNotFound) {
 			return FileRequest{}, Resolved{}, false, nil
 		}
 		if e != nil {
 			return FileRequest{}, Resolved{}, false, e
 		}
+		d := inspection.detail
 		if d.Hash != w.Hash {
 			return FileRequest{}, Resolved{}, false, ErrMismatch
 		}
@@ -262,7 +265,7 @@ func (s *Inventory) resolveSelection(ctx context.Context, w TorrentSelection, al
 		if !f.Selected {
 			return FileRequest{}, Resolved{}, false, nil
 		}
-		want, res, e := finish(d)
+		want, res, e := finish(inspection)
 		if errors.Is(e, ErrPending) {
 			pending = true
 			return want, res, false, nil
@@ -319,10 +322,11 @@ func (s *Inventory) resolveSelection(ctx context.Context, w TorrentSelection, al
 	if e != nil {
 		return FileRequest{}, Resolved{}, e
 	}
-	d, e := c.Torrent(ctx, added.ID)
+	inspection, e := c.inspectTorrent(ctx, added.ID)
 	if e != nil {
 		return FileRequest{}, Resolved{}, e
 	}
+	d := inspection.detail
 	if d.Hash != w.Hash {
 		return FileRequest{}, Resolved{}, ErrMismatch
 	}
@@ -330,12 +334,12 @@ func (s *Inventory) resolveSelection(ctx context.Context, w TorrentSelection, al
 		if e = selectOwned(d); e != nil {
 			return FileRequest{}, Resolved{}, e
 		}
-		d, e = c.Torrent(ctx, added.ID)
+		inspection, e = c.inspectTorrent(ctx, added.ID)
 		if e != nil {
 			return FileRequest{}, Resolved{}, e
 		}
 	}
-	return finish(d)
+	return finish(inspection)
 }
 
 func (s *Inventory) ResolvePinned(ctx context.Context, scope string, w FileRequest) (FileRequest, Resolved, error) {
