@@ -152,6 +152,7 @@ type Source struct {
 	BingeGroup  string                  `json:"binge_group"`
 	Headers     map[string]string       `json:"headers"`
 	Subtitles   []Subtitle              `json:"subtitles"`
+	AIOStreams  *AIOStreamsMetadata     `json:"aiostreams,omitempty"`
 }
 
 func (s Source) String() string   { return "Add-on source [URL and headers redacted]" }
@@ -201,13 +202,34 @@ func parseSource(raw json.RawMessage) (Source, error) {
 			return Source{}, ErrUnsupported
 		}
 	}
+	description := wire.Description
+	if description == "" {
+		description = wire.Title
+	}
+	description, footerHash, aio, err := parseAIOStreamsFooter(description)
+	if err != nil {
+		return Source{}, err
+	}
+	if aio != nil && aio.Cached == nil && aio.Service == "realdebrid" && aio.Type == "debrid" && strings.HasPrefix(strings.TrimSpace(wire.Name), "⚡") {
+		cached := true
+		aio.Cached = &cached
+	}
 	originalURL, _ := httpURL(wire.URL)
 	hash := strings.ToLower(wire.InfoHash)
-	if hash != "" && !torrentHash.MatchString(hash) || wire.FileIndex != nil && (hash == "" || *wire.FileIndex < 0 || *wire.FileIndex >= 20000) {
+	if hash != "" && !torrentHash.MatchString(hash) {
+		return Source{}, ErrIncomplete
+	}
+	if hash == "" {
+		hash = footerHash
+	}
+	if wire.FileIndex != nil && (hash == "" || *wire.FileIndex < 0 || *wire.FileIndex >= 20000) {
 		return Source{}, ErrIncomplete
 	}
 	if hash == "" {
 		hash = providerBingeHash(wire.Hints.BingeGroup)
+	}
+	if aio != nil && aio.Type == "p2p" && hash == "" {
+		return Source{}, ErrIncomplete
 	}
 	if hash == "" {
 		u, err := httpURL(wire.URL)
@@ -259,14 +281,10 @@ func parseSource(raw json.RawMessage) (Source, error) {
 		sub.Label = label(sub.Label, 256)
 		subtitles = append(subtitles, sub)
 	}
-	description := wire.Description
-	if description == "" {
-		description = wire.Title
-	}
 	if hash != "" {
 		headers = map[string]string{}
 	}
-	return Source{InfoHash: hash, FileIndex: wire.FileIndex, URL: wire.URL, Name: label(wire.Name, 256), Description: label(description, 4096), Filename: wire.Hints.Filename, VideoHash: wire.Hints.VideoHash, VideoSize: wire.Hints.VideoSize, BingeGroup: wire.Hints.BingeGroup, Headers: headers, Subtitles: subtitles}, nil
+	return Source{InfoHash: hash, FileIndex: wire.FileIndex, URL: wire.URL, Name: label(wire.Name, 256), Description: label(description, 4096), Filename: wire.Hints.Filename, VideoHash: wire.Hints.VideoHash, VideoSize: wire.Hints.VideoSize, BingeGroup: wire.Hints.BingeGroup, Headers: headers, Subtitles: subtitles, AIOStreams: aio}, nil
 }
 
 var torrentHash = regexp.MustCompile(`^[a-f0-9]{40}$`)

@@ -17,13 +17,16 @@ import (
 // URL/headers when file identity is unavailable; labels alone prove nothing.
 // An add-on's bingeGroup is only meaningful within that add-on and title.
 func (d Descriptor) ProviderKey() string { return digest(d.Manifest.ID) }
-func sharedKeys(d Descriptor, s Source, media catalog.MediaIdentity) (source, favorite, scope string) {
+func sourceIdentity(s Source) string {
 	identity := s.ReleaseKey()
 	if identity == "" {
 		headers, _ := json.Marshal(s.Headers)
 		identity = digest(strings.Join([]string{s.URL, string(headers), s.Name, s.Description, s.Filename, s.VideoHash, s.BingeGroup}, "\x00"))
 	}
-	source = digest(d.ProviderKey() + "\x00" + identity)
+	return identity
+}
+func sharedKeys(d Descriptor, s Source, media catalog.MediaIdentity) (source, favorite, scope string) {
+	source = digest(d.ProviderKey() + "\x00" + sourceIdentity(s))
 	scope = media.Kind + ":" + media.ID
 	match := "name:" + s.Name
 	if s.BingeGroup != "" {

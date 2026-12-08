@@ -436,9 +436,9 @@ func (s *Service) sources(ctx context.Context, auth *accounts.NativeAuth, g acco
 	if err = fence(ctx, tx, l, g.User.ID); err != nil {
 		return page, err
 	}
-	// Recover already persisted download selections when moving a recognized
-	// direct-link release to RD identity. Only retained hash + exact filename/size
-	// evidence in this account/media/add-on scope can authorize an old opaque key.
+	// Preserve persisted selections when a recognized footer/group becomes RD
+	// identity, or stripping a footer changes an otherwise identical direct key.
+	// Recovery stays fenced to this account/media/add-on and exact source evidence.
 	previousKeys := map[string][]string{}
 	oldRows, e := tx.Query(ctx, `SELECT addon_key,shared_source_key,source FROM native_addon_sources WHERE user_id=$1 AND provider_id=$2 AND account_updated_at=$3 AND media_kind=$4 AND media_identity=$5 AND NOT(source ? 'info_hash')`, g.User.ID, l.ID, l.Updated, media.Kind, media.ID)
 	if e != nil {
@@ -455,11 +455,19 @@ func (s *Service) sources(ctx context.Context, auth *accounts.NativeAuth, g acco
 			e = ErrIncomplete
 			break
 		}
-		old.InfoHash = providerBingeHash(old.BingeGroup)
-		if key == "" || old.InfoHash == "" || old.Filename == "" {
+		clean, footerHash, metadata, footerErr := parseAIOStreamsFooter(old.Description)
+		if footerErr != nil {
+			continue // Retain the record; malformed metadata cannot authorize an alias.
+		}
+		old.InfoHash = footerHash
+		if old.InfoHash == "" {
+			old.InfoHash = providerBingeHash(old.BingeGroup)
+		}
+		if key == "" || old.InfoHash != "" && old.Filename == "" || old.InfoHash == "" && (metadata == nil || old.URL == "") {
 			continue
 		}
-		match := addon + ":" + old.ReleaseKey()
+		old.Description = clean
+		match := addon + ":" + sourceIdentity(old)
 		if !slices.Contains(previousKeys[match], key) {
 			previousKeys[match] = append(previousKeys[match], key)
 		}
@@ -547,7 +555,7 @@ func (s *Service) sources(ctx context.Context, auth *accounts.NativeAuth, g acco
 				filename = ""
 			}
 			filename = filename[strings.LastIndex(filename, "/")+1:]
-			page.Sources = append(page.Sources, Choice{PackKey: pack, FileName: label(filename, 4096), ID: id, Addon: addonName, Name: name, Description: source.Description, AddonID: r.d.Key(), BingeKey: bingeKey(r.d.Key(), source.BingeGroup), SourceKey: key, FavoriteKey: favorite, RDDirect: source.InfoHash != "", InRDAccount: inAccount, PreviousKeys: previousKeys[r.d.Key()+":"+source.ReleaseKey()]})
+			page.Sources = append(page.Sources, Choice{PackKey: pack, FileName: label(filename, 4096), ID: id, Addon: addonName, Name: name, Description: source.Description, AddonID: r.d.Key(), BingeKey: bingeKey(r.d.Key(), source.BingeGroup), SourceKey: key, FavoriteKey: favorite, RDDirect: source.rdDirectPlay(), InRDAccount: inAccount, PreviousKeys: previousKeys[r.d.Key()+":"+sourceIdentity(source)]})
 			if previousGroup != "" && previousKey == r.d.Key() && previousGroup == source.BingeGroup {
 				matches = append(matches, id)
 			}

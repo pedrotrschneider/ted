@@ -51,6 +51,8 @@ Administrators configure RD, TMDb API Read Access Token, TVDB API key and option
 
 **Personal Stremio watch state** connects only that user's two-way watched-history account. **Stremio add-ons**, below it for administrators, configures the single server-wide discovery account and its enabled variants. These connections are independent even when using the same external account. Reload add-ons retrieves the inventory; Torrentio and Torrentio RD remain separate public variants. Disabling prevents new lookup/selection/renewal without deleting shared preferences.
 
+For the AIOStreams trial, retain that existing discovery connection and install the owner-configured add-on in it. TED supports the [versioned final description footer](docs/source-aggregation-review.md#supported-one-line-formatter-footer): it strips the machine line from public descriptions and uses validated torrent hashes with existing exact-file RD workflows. Cache hints are separate from verified In RD Account status. Deploy the updated TED image and install the updated Teddy release for the Favorite cache scope fix, then use **Reload** in the source picker to replace older cached results. Current Favorites/Recent and downloads are retained; no AIOS-only migration or new endpoint setting is needed.
+
 **Joint account settings** lets an account add users, or lets a member inspect/leave joined accounts and choose indicator colors. Members only read joint watch projections; no viewing merges or cross-account writes. Nested memberships are prohibited. Sharing an external Stremio history account is allowed with an explicit indirect-sync warning.
 
 ## Browse, map and watch
