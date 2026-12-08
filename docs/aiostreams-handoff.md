@@ -61,6 +61,8 @@ At retest, TED preserved generic binge groups but did not yet parse footer field
 
 The above retest predates implementation. Later bounded requests at `07:21 UTC` found the supported versioned footer on all **13 movie / 15 episode** results. An isolated copy of the production parser accepted all 28, recovered **13/14** hashes, produced **13/15** green indications and removed every footer; no media/RD/history route was requested. Current logs are in `implementation-coxorQ/`; the earlier raw/redacted records remain `markers-46OTmF/`. Raw responses stay private mode 0600. See [the detailed retest](source-aggregation-review.md#owner-formatter-retest-and-current-stremio-trial) and [supported footer](source-aggregation-review.md#supported-one-line-formatter-footer).
 
+The later owner playback failure on TED 0.3.11 was investigated through TED's uploaded Android logs and read-only RD inventory API, not local Mac logs. Two identified packs have unique correct filenames but approximate AIOS byte hints; discovery now uses the unique filename within the supplied torrent/hash/index and pins RD's verified path/bytes afterward. Empty magnet metadata remains pending. The other observed RD entries were one downloaded and one provider error despite AIOS cache hints. See [the failure evidence and limits](source-aggregation-review.md#supported-one-line-formatter-footer). No whole-pack selection, media request, RD write or viewing report was used for diagnosis.
+
 ## Original direct checks — before formatter changes
 
 ### Working trees, network and manifest

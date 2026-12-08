@@ -23,6 +23,13 @@ type TorrentSelection struct {
 // Filename and size, when supplied, are independent checks. With no index we
 // require a unique filename match, or a single video for a movie-like torrent.
 func selectedTorrentFile(d Detail, w TorrentSelection) (File, error) {
+	// RD can return the new torrent before its magnet metadata has expanded.
+	// No file list yet is not evidence that the selected file changed.
+	if len(d.Files) == 0 {
+		if err := sourceReady(d); err != nil {
+			return File{}, err
+		}
+	}
 	matches := []File{}
 	for _, f := range d.Files {
 		if !f.Video || f.Bytes <= 0 {

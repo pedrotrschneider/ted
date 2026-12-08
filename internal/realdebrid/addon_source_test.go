@@ -210,6 +210,72 @@ func TestTorrentFileIdentityRejectsAmbiguousNamesAndMismatchedIndex(t *testing.T
 	}
 }
 
+func TestAddonTorrentMetadataPendingKeepsOwnershipForRetry(t *testing.T) {
+	s, _, _ := newInventoryFixture(t, 0)
+	ctx := context.Background()
+	hash := strings.Repeat("d", 40)
+	var mu sync.Mutex
+	adds, selections, details := 0, 0, 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.URL.Path {
+		case "/user":
+			w.Write([]byte(`{"id":1}`))
+		case "/torrents":
+			w.Header().Set("X-Total-Count", "0")
+			w.Write([]byte(`[]`))
+		case "/torrents/addMagnet":
+			adds++
+			w.WriteHeader(201)
+			w.Write([]byte(`{"id":"OWN"}`))
+		case "/torrents/info/OWN":
+			details++
+			v := wireTorrent(testTorrent("OWN"))
+			v["hash"], v["files"], v["links"] = hash, []any{}, []string{}
+			if details == 1 {
+				v["status"], v["progress"] = "magnet_conversion", 0
+			} else {
+				v["status"], v["progress"] = "waiting_files_selection", 0
+				v["files"] = []any{map[string]any{"id": 2, "path": "/episode.mkv", "bytes": 1000, "selected": selections}}
+				if selections > 0 {
+					v["status"], v["progress"] = "downloaded", 100
+					v["links"] = []string{"https://real-debrid.com/d/OWN-2"}
+				}
+			}
+			json.NewEncoder(w).Encode(v)
+		case "/torrents/selectFiles/OWN":
+			r.ParseForm()
+			if r.Form.Get("files") != "2" {
+				t.Error("metadata retry did not select only the requested file")
+			}
+			selections++
+			w.WriteHeader(204)
+		case "/unrestrict/link":
+			w.Write([]byte(`{"download":"https://fixture.download.real-debrid.com/media","filename":"episode.mkv","filesize":1000}`))
+		default:
+			t.Error("unexpected provider request", r.URL.Path)
+			w.WriteHeader(500)
+		}
+	}))
+	defer server.Close()
+	s.Client.base = server.URL + "/"
+	want := TorrentSelection{Hash: hash, Filename: "episode.mkv", Bytes: 1000}
+	if _, _, err := s.ResolveSelection(ctx, want); !errors.Is(err, ErrPending) {
+		t.Fatal("unfinished torrent metadata was reported as a changed file", err)
+	}
+	var owned string
+	if err := s.pool.QueryRow(ctx, `SELECT owned_id FROM rd_addon_torrents WHERE hash=$1`, hash).Scan(&owned); err != nil || owned != "OWN" {
+		t.Fatal("pending metadata lost durable ownership", err)
+	}
+	file, _, err := s.ResolveSelection(ctx, want)
+	mu.Lock()
+	defer mu.Unlock()
+	if err != nil || file.TorrentID != "OWN" || file.Path != "/episode.mkv" || adds != 1 || selections != 1 {
+		t.Fatal("metadata retry did not reuse and prepare its exact file", err, adds, selections)
+	}
+}
+
 func TestBackgroundSelectionNeverAddsOrSelectsFiles(t *testing.T) {
 	s, _, _ := newInventoryFixture(t, 0)
 	ctx := context.Background()

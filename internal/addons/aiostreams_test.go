@@ -3,11 +3,63 @@ package addons
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"entertainmentdistrict/internal/realdebrid"
 )
+
+func TestAIOStreamsRDUsesUniqueFilenameAndPinsVerifiedSize(t *testing.T) {
+	s, _, _, v, _, rd := nextFileFixture(t)
+	ctx := context.Background()
+	source := v.source
+	source.VideoSize = 1024 // AIOS may reconstruct a rounded description size.
+	source.AIOStreams = &AIOStreamsMetadata{Service: "realdebrid", Type: "debrid"}
+
+	resolved, err := s.resolveRD(ctx, source)
+	if err != nil {
+		t.Fatal("rounded size prevented exact-file resolution", err)
+	}
+	if resolved.VideoSize != 1000 || resolved.RDFile == nil || resolved.RDFile.Path != "/episode2.mkv" || resolved.RDFile.Bytes != 1000 {
+		t.Fatal("RD's verified file and byte size were not pinned")
+	}
+	ready, err := s.RD.InAccount(ctx, torrentSelection(source))
+	if err != nil || !ready {
+		t.Fatal("verified exact file was not recognized in the RD account", err)
+	}
+	pinned, err := s.resolveRD(ctx, resolved)
+	if err != nil || pinned.VideoSize != 1000 || *pinned.RDFile != *resolved.RDFile {
+		t.Fatal("renewal lost the verified file pin", err)
+	}
+	changed := resolved
+	changedFile := *resolved.RDFile
+	changedFile.Bytes = 1024
+	changed.RDFile = &changedFile
+	changed.VideoSize = 1024
+	if _, _, err := s.RD.ResolveAvailableSelection(ctx, torrentSelection(changed)); !errors.Is(err, realdebrid.ErrMismatch) {
+		t.Fatal("AIOS discovery exception weakened a verified file pin", err)
+	}
+	unnamed := source
+	unnamed.Filename, unnamed.FileIndex = "", nil
+	if _, err := s.resolveRD(ctx, unnamed); !errors.Is(err, realdebrid.ErrMismatch) {
+		t.Fatal("rounded size without file identity was accepted", err)
+	}
+
+	// The exception belongs to AIOS discovery hints, not ordinary torrent pins.
+	source.AIOStreams = nil
+	if _, err := s.resolveRD(ctx, source); !errors.Is(err, realdebrid.ErrMismatch) {
+		t.Fatal("ordinary source size mismatch was accepted", err)
+	}
+	rd.mu.Lock()
+	adds, selections := rd.adds, rd.selects
+	rd.mu.Unlock()
+	if adds != 1 || selections != 1 {
+		t.Fatal("resolution changed or duplicated the requested-file selection", adds, selections)
+	}
+}
 
 func aioStream(t *testing.T, footer string) map[string]any {
 	t.Helper()

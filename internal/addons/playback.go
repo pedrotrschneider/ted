@@ -327,7 +327,14 @@ func (s *Service) renew(ctx context.Context, g accounts.NativeGrant, session str
 }
 
 func torrentSelection(s Source) realdebrid.TorrentSelection {
-	return realdebrid.TorrentSelection{Hash: s.InfoHash, Index: s.FileIndex, Filename: s.Filename, Bytes: s.VideoSize}
+	bytes := s.VideoSize
+	if s.AIOStreams != nil && s.Filename != "" && s.RDFile == nil {
+		// AIOS may derive videoSize from a rounded description. Locate the
+		// unique named file within this torrent, then pin RD's exact byte size.
+		// A previously verified RD file never uses this discovery exception.
+		bytes = 0
+	}
+	return realdebrid.TorrentSelection{Hash: s.InfoHash, Index: s.FileIndex, Filename: s.Filename, Bytes: bytes}
 }
 func (s *Service) resolveRD(ctx context.Context, source Source) (Source, error) {
 	if source.InfoHash == "" {
@@ -362,9 +369,7 @@ func (s *Service) resolveRD(ctx context.Context, source Source) (Source, error) 
 	source.RDScope = scope
 	source.URL = result.URL
 	source.Headers = map[string]string{}
-	if source.VideoSize == 0 {
-		source.VideoSize = result.Bytes
-	}
+	source.VideoSize = result.Bytes
 	return source, nil
 }
 func (s *Service) Serve(w http.ResponseWriter, r *http.Request, g accounts.NativeGrant, session string) error {
