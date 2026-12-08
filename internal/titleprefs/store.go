@@ -89,10 +89,11 @@ func (s *Store) States(ctx context.Context, user int64, media []catalog.MediaIde
 }
 
 type cursor struct {
-	At   time.Time `json:"at"`
-	Kind string    `json:"kind"`
-	ID   string    `json:"id"`
-	List string    `json:"list"`
+	At   *time.Time `json:"at"`
+	Kind string     `json:"kind"`
+	ID   string     `json:"id"`
+	List string     `json:"list"`
+	Name string     `json:"name,omitempty"`
 }
 type Page struct {
 	Titles []cinemeta.Movie
@@ -103,40 +104,51 @@ type Page struct {
 // historical views after unwatch. No joint projection participates in this list.
 func (s *Store) List(ctx context.Context, user int64, list, kind, after string, random bool) (Page, error) {
 	out := Page{Titles: []cinemeta.Movie{}}
-	if (kind != "" && kind != "movie" && kind != "series") || (list != "watchlist" && list != "0" && list != "1" && list != "2" && list != "3" && list != "4" && list != "5" && list != "6" && list != "7") || len(after) > 512 || random && (list != "watchlist" || after != "") {
+	if (kind != "" && kind != "movie" && kind != "series") || (list != "watchlist" && list != "0" && list != "1" && list != "2" && list != "3" && list != "4" && list != "5" && list != "6" && list != "7") || len(after) > 8192 || random && (list != "watchlist" || after != "") {
 		return out, ErrInvalid
 	}
-	c := cursor{At: time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC), Kind: "zz", ID: "zz"}
+	latest := time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
+	c := cursor{At: &latest, Kind: "zz", ID: "zz"}
 	if after != "" {
 		raw, e := base64.RawURLEncoding.DecodeString(after)
-		if e != nil || json.Unmarshal(raw, &c) != nil || !Valid(catalog.MediaIdentity{Kind: c.Kind, ID: c.ID}) || c.List != list+"/"+kind || c.At.IsZero() {
+		if e != nil || json.Unmarshal(raw, &c) != nil || !Valid(catalog.MediaIdentity{Kind: c.Kind, ID: c.ID}) || c.List != list+"/"+kind || list == "watchlist" && (c.At == nil || c.At.IsZero()) || list != "watchlist" && c.Name == "" {
 			return out, ErrInvalid
 		}
 	}
 	ordering := "at DESC,kind DESC,id DESC"
+	if list != "watchlist" {
+		ordering = "at DESC NULLS LAST,sort_name,kind,id"
+	}
 	if random {
 		ordering = "random()"
 	}
 	rows, err := s.pool.Query(ctx, `WITH observations AS (
- SELECT c.kind,c.cinemeta_id,w.state,w.observed_at FROM watch_current w JOIN catalog_media c ON c.id=w.media_id WHERE w.user_id=$1 AND $2='0'
- UNION ALL SELECT c.kind,c.cinemeta_id,h.state,h.observed_at FROM watch_history h JOIN catalog_media c ON c.id=h.media_id WHERE h.user_id=$1 AND $2='0'
+ SELECT c.kind,c.cinemeta_id,w.state FROM watch_current w JOIN catalog_media c ON c.id=w.media_id WHERE w.user_id=$1 AND $2<>'watchlist'
+ UNION ALL SELECT c.kind,c.cinemeta_id,h.state FROM watch_history h JOIN catalog_media c ON c.id=h.media_id WHERE h.user_id=$1 AND $2<>'watchlist'
  ), viewed AS (
  SELECT CASE WHEN kind='episode' THEN 'series' ELSE kind END AS kind,split_part(cinemeta_id,':',1) AS id,
- max(COALESCE((state->>'last_played')::timestamptz,observed_at)) AS at FROM observations
+ max((state->>'last_played')::timestamptz) AS at FROM observations
  WHERE COALESCE((state->>'played')::bool,false) OR COALESCE((state->>'position_ticks')::bigint,0)>0 OR COALESCE((state->>'play_count')::int,0)>0 GROUP BY 1,2
  ), selected AS (
- SELECT kind,title_id AS id,CASE WHEN $2='watchlist' THEN saved_at ELSE rated_at END AS at,metadata
- FROM account_title_preferences WHERE user_id=$1 AND (($2='watchlist' AND watchlist) OR ($2 NOT IN ('watchlist','0') AND rating::text=$2))
+ SELECT p.kind,p.title_id AS id,CASE WHEN $2='watchlist' THEN p.saved_at ELSE v.at END AS at,p.metadata
+ FROM account_title_preferences p LEFT JOIN viewed v ON v.kind=p.kind AND v.id=p.title_id
+ WHERE p.user_id=$1 AND (($2='watchlist' AND p.watchlist) OR ($2 NOT IN ('watchlist','0') AND p.rating::text=$2))
  UNION ALL SELECT v.kind,v.id,v.at,NULL::jsonb FROM viewed v WHERE $2='0' AND NOT EXISTS(
  SELECT 1 FROM account_title_preferences p WHERE p.user_id=$1 AND p.kind=v.kind AND p.title_id=v.id AND p.rating IS NOT NULL)
- ), candidates AS (
+ ), titles AS (
  SELECT s.kind,s.id,s.at,COALESCE(n.metadata,s.metadata,cs.metadata,cm.metadata,'{}'::jsonb) AS metadata FROM selected s
  LEFT JOIN native_catalog_titles n ON n.kind=s.kind AND n.title_id=s.id
  LEFT JOIN catalog_series cs ON s.kind='series' AND cs.cinemeta_id=s.id
  LEFT JOIN LATERAL (SELECT CASE WHEN c.kind='episode' THEN c.metadata->'series' ELSE c.metadata END AS metadata FROM catalog_media c WHERE
  (s.kind='movie' AND c.kind='movie' AND c.cinemeta_id=s.id) OR (s.kind='series' AND c.kind='episode' AND split_part(c.cinemeta_id,':',1)=s.id) ORDER BY c.cinemeta_id LIMIT 1) cm ON true
- WHERE ($3='' OR s.kind=$3) AND (s.at,s.kind,s.id)<($4,$5,$6)
- ) SELECT kind,id,at,metadata FROM candidates ORDER BY `+ordering+` LIMIT 51`, user, list, kind, c.At, c.Kind, c.ID)
+ WHERE ($3='' OR s.kind=$3)
+ ), candidates AS (
+ SELECT *,lower(COALESCE(NULLIF(metadata->>'name',''),id)) AS sort_name FROM titles
+ ) SELECT kind,id,at,metadata,sort_name FROM candidates
+ WHERE CASE WHEN $2='watchlist' THEN (at,kind,id)<($4,$5,$6)
+ ELSE ($4::timestamptz IS NOT NULL AND (at IS NULL OR at<$4))
+ OR (at IS NOT DISTINCT FROM $4::timestamptz AND (sort_name,kind,id)>($7,$5,$6)) END
+ ORDER BY `+ordering+` LIMIT 51`, user, list, kind, c.At, c.Kind, c.ID, c.Name)
 	if err != nil {
 		return out, err
 	}
@@ -144,9 +156,9 @@ func (s *Store) List(ctx context.Context, user int64, list, kind, after string, 
 	var last cursor
 	for rows.Next() {
 		var title cinemeta.Movie
-		var k, id string
-		var at time.Time
-		if err = rows.Scan(&k, &id, &at, &title); err != nil {
+		var k, id, name string
+		var at *time.Time
+		if err = rows.Scan(&k, &id, &at, &title, &name); err != nil {
 			return out, err
 		}
 		if len(out.Titles) == 50 {
@@ -164,7 +176,7 @@ func (s *Store) List(ctx context.Context, user int64, list, kind, after string, 
 			title.Genres = []string{}
 		}
 		out.Titles = append(out.Titles, title)
-		last = cursor{at, k, id, list + "/" + kind}
+		last = cursor{At: at, Kind: k, ID: id, List: list + "/" + kind, Name: name}
 	}
 	return out, rows.Err()
 }

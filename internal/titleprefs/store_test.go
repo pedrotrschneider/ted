@@ -3,6 +3,7 @@ package titleprefs
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"testing"
 	"time"
 
@@ -177,5 +178,106 @@ func TestWatchListPaginationFilteringAndRandomSampling(t *testing.T) {
 	}
 	if len(orders) < 2 {
 		t.Fatal("random home samples repeated identical first title")
+	}
+}
+
+// Ratings order is based on retained viewing, never when a rating/import was
+// saved. Unknown viewing dates share the alphabetical tail of each bucket.
+func TestRatingsOrderByViewingThenTitle(t *testing.T) {
+	ctx, pool, s := fixture(t)
+	rating := 6
+	names := []string{"Zulu undated", "beta undated", "Zulu dated", "alpha dated", "Newest", "Imported undated"}
+	for i, name := range names {
+		id := fmt.Sprintf("tt%07d", 5000000+i)
+		save(t, ctx, pool, 1, "movie", id, "rating", false, &rating)
+		_, err := pool.Exec(ctx, `UPDATE account_title_preferences SET metadata=jsonb_build_object('name',$2::text),rated_at=now()+($3::int*interval '1 day') WHERE user_id=1 AND title_id=$1`, id, name, i)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, item := range []struct {
+		index int
+		date  string
+	}{{2, "2026-10-01T12:00:00Z"}, {3, "2026-10-01T12:00:00Z"}, {4, "2026-10-02T12:00:00Z"}, {5, ""}} {
+		id := fmt.Sprintf("tt%07d", 5000000+item.index)
+		_, err := pool.Exec(ctx, `WITH c AS(INSERT INTO catalog_media(kind,cinemeta_id,metadata) VALUES('movie',$1,'{}') RETURNING id)
+ INSERT INTO watch_current(user_id,media_id,state,source,observed_at) SELECT 1,id,jsonb_build_object('played',true,'last_played',NULLIF($2::text,'')),'StremioImport',now() FROM c`, id, item.date)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Another account's later date must not influence this person's bucket.
+	_, err := pool.Exec(ctx, `INSERT INTO watch_current(user_id,media_id,state,source,observed_at) SELECT 2,id,'{"played":true,"last_played":"2026-12-01T12:00:00Z"}','TEDNativePlayback',now() FROM catalog_media WHERE cinemeta_id='tt5000002'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := s.List(ctx, 1, "6", "", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := []string{}
+	for _, title := range page.Titles {
+		got = append(got, title.Name)
+	}
+	want := []string{"Newest", "alpha dated", "Zulu dated", "beta undated", "Imported undated", "Zulu undated"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("ratings: %v, want %v", got, want)
+	}
+	// Unrated retains undated viewing too, without using its import timestamp.
+	save(t, ctx, pool, 1, "movie", "tt5000005", "rating", false, nil)
+	page, err = s.List(ctx, 1, "0", "", "", false)
+	if err != nil || len(page.Titles) != 1 || page.Titles[0].ID != "tt5000005" {
+		t.Fatal(page, err)
+	}
+}
+
+func TestRatingAlphabeticalPaginationIncludesTiesAndRetainedSeriesDates(t *testing.T) {
+	ctx, pool, s := fixture(t)
+	rating := 7
+	for i := 0; i < 66; i++ {
+		id := fmt.Sprintf("tt%07d", 6000000+i)
+		save(t, ctx, pool, 1, "series", id, "rating", false, &rating)
+		name := fmt.Sprintf("Title %02d", 65-i)
+		if i < 3 {
+			name = "Same name"
+		}
+		_, err := pool.Exec(ctx, `UPDATE account_title_preferences SET metadata=jsonb_build_object('name',$2::text) WHERE title_id=$1`, id, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := pool.Exec(ctx, `WITH c AS(INSERT INTO catalog_media(kind,cinemeta_id,metadata) VALUES('episode','tt6000065:0:1','{}') RETURNING id)
+ INSERT INTO watch_history(user_id,media_id,kind,state,observed_at) SELECT 1,id,'baseline','{"played":true,"last_played":"2026-10-01T00:00:00Z"}',now() FROM c`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	var all []cinemeta.Movie
+	next := ""
+	for {
+		page, err := s.List(ctx, 1, "7", "series", next, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, title := range page.Titles {
+			if seen[title.ID] {
+				t.Fatal("duplicate across page boundary", title.ID)
+			}
+			seen[title.ID] = true
+			all = append(all, title)
+		}
+		if page.Next == "" {
+			break
+		}
+		next = page.Next
+	}
+	if len(all) != 66 || all[0].ID != "tt6000065" {
+		t.Fatal("missing titles or retained series date", len(all), all[0])
+	}
+	for i := 2; i < len(all); i++ {
+		a, b := all[i-1], all[i]
+		if a.Name > b.Name || a.Name == b.Name && a.ID > b.ID {
+			t.Fatalf("not alphabetical: %v, %v", a, b)
+		}
 	}
 }

@@ -41,6 +41,25 @@ Use `docker logs --timestamps --since <UTC-start> --until <UTC-end> ted-casaos-a
 
 The existing NPM access format records statuses/bytes but no upstream or request durations. Its temporary-file buffering warnings alone do not identify a fault. The optional [Nginx timing example](../deploy/nginx/ted-media-diagnostics.conf.example) adds one URL-free JSON completion record, keyed by TED's response ID, with connect/header/upstream/total durations and both byte counts. Its declarations belong in **http** context; the commented access directive belongs only in TED's **server** context, targeting the existing rotated access file. Merge through the proxy's supported configuration mechanism, preserve existing configuration and ordinary logging, validate `nginx -t` and roll out separately. It is not installed automatically. Upstream-time fields may contain multiple values or `-`, so the JSON keeps them as strings. Even matching endpoint/proxy logs cannot distinguish an ISP/router/Tailscale hop without concurrent network evidence, and container/OS failure can still lose final records.
 
+For the owner's Nginx Proxy Manager installation (container `nginxproxymanager`, TED proxy host last verified as **11**):
+
+1. Back up the existing custom file and TED host's Advanced text. Merge the example's contents **once** into `/data/nginx/custom/http_top.conf` inside NPM's existing persistent `/data` mount, preserving prior contents. Its active declarations are only the `map` and `log_format`; the server directive is commented out. NPM documents this [http-context include](https://nginxproxymanager.com/advanced-config/#custom-nginx-configurations).
+2. In NPM, edit the TED proxy host's **Advanced** field, append the following server-level directive and save. Retain the other Advanced settings and ordinary access logging:
+
+   ```nginx
+   access_log /data/logs/proxy-host-11_access.log ted_media_diagnostic if=$ted_media_diagnostic;
+   ```
+
+3. On the home server, validate the combined configuration and reload only on success:
+
+   ```sh
+   docker exec nginxproxymanager nginx -t &&
+   docker exec nginxproxymanager nginx -s reload
+   ```
+
+   A [graceful reload](https://nginx.org/en/docs/control.html#reconfiguration) lets existing connections finish on the old workers; start a fresh media request afterward to exercise the new logging. If validation fails, restore only the added configuration from the backups before retrying.
+4. Play through the proxied TED origin, then stop so the HTTP request finishes. Additional JSON lines with `"type":"ted_media"` should appear in `/data/logs/proxy-host-11_access.log`, with TED's response ID and timings/byte counts. Direct requests to TED's own port bypass NPM and cannot produce these entries. Ongoing streams do not have a completion record yet. Confirm the new lines as well as syntax before claiming live timing collection works.
+
 ## Retention and storage
 
 Retention is an administrator setting in TED, default **90 days**, selectable from **1 to 3,650 days**. It uses TED receipt time rather than the device clock. Lowering it deletes older diagnostics in the same transaction; the web UI requests confirmation before applying a reduction. Increasing it cannot restore deleted data. River runs hourly cleanup, including on startup, and ingestion also prunes expired data. Queries exclude expired data even before cleanup runs.
